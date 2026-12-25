@@ -62,15 +62,23 @@ export async function listOrdersController(
         ? (req.query.status as OrderStatus)
         : undefined;
     const search = typeof req.query.search === "string" ? req.query.search : undefined;
+    const page =
+      typeof req.query.page === "string" && req.query.page.trim() !== ""
+        ? Number(req.query.page)
+        : undefined;
+    const limit =
+      typeof req.query.limit === "string" && req.query.limit.trim() !== ""
+        ? Number(req.query.limit)
+        : undefined;
 
-    const orders = await listOrders(
-      { status, search },
+    const result = await listOrders(
+      { status, search, page, limit },
       { id: req.user.id, role: req.user.role }
     );
 
     res.status(HTTP_STATUS.OK).json({
       success: true,
-      data: { orders },
+      data: result,
     });
   } catch (err) {
     next(err);

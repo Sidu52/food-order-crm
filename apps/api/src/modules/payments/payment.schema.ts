@@ -55,6 +55,8 @@ export const listPaymentsQuerySchema = z.object({
   method: z.enum(paymentMethodValues).optional(),
   orderId: z.string().regex(OBJECT_ID_REGEX, "Invalid order ID").optional(),
   hasProof: optionalBooleanFromForm,
+  page: z.coerce.number().int().min(1).optional(),
+  limit: z.coerce.number().int().min(1).max(100).optional(),
 });
 
 export const createPaymentSchema = z.object({

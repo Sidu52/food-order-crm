@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react
 import Link from "next/link";
 import { AppShell } from "@/components/AppShell";
 import { useNotifications } from "@/components/NotificationProvider";
+import { PaginationBar } from "@/components/PaginationBar";
 import { PaymentProofPreview } from "@/components/PaymentProofPreview";
 import {
   ApiError,
@@ -37,10 +38,13 @@ import {
   type Customer,
   type Order,
   type OrderStatus,
+  type PaginationMeta,
   type Payment,
   type PaymentMethod,
   type Product,
 } from "@/lib/types";
+
+const ORDERS_PAGE_LIMIT = 25;
 
 function getErrorMessage(err: unknown, fallback: string): string {
   if (err instanceof ApiError && err.message) return err.message;
@@ -70,6 +74,13 @@ export default function OrdersPage() {
   const [orders, setOrders] = useState<Order[]>([]);
   const [statusFilter, setStatusFilter] = useState<"ALL" | OrderStatus>("ALL");
   const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const [pagination, setPagination] = useState<PaginationMeta>({
+    page: 1,
+    limit: ORDERS_PAGE_LIMIT,
+    total: 0,
+    totalPages: 1,
+  });
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [actionBusyId, setActionBusyId] = useState<string | null>(null);
@@ -141,17 +152,20 @@ export default function OrdersPage() {
     setIsLoading(true);
     setError(null);
     try {
-      const list = await ordersApi.list<Order>({
+      const res = await ordersApi.listPaginated({
         status: statusFilter === "ALL" ? undefined : statusFilter,
         search: search.trim() || undefined,
+        page,
+        limit: ORDERS_PAGE_LIMIT,
       });
-      setOrders(list);
+      setOrders(res.orders);
+      setPagination(res.pagination);
     } catch (err) {
       setError(getErrorMessage(err, "Unable to load orders."));
     } finally {
       setIsLoading(false);
     }
-  }, [statusFilter, search]);
+  }, [statusFilter, search, page]);
 
   const loadDetailPayments = useCallback(async (orderId: string) => {
     setIsLoadingDetailPayments(true);
@@ -696,7 +710,7 @@ export default function OrdersPage() {
               {isConnected ? "Live" : "Reconnecting"}
             </span>
             <span className="text-xs text-slate-500 dark:text-slate-400">
-              {orders.length} order(s)
+              {pagination.total} order(s)
             </span>
           </div>
 
@@ -704,7 +718,10 @@ export default function OrdersPage() {
             <input
               type="search"
               value={search}
-              onChange={(event) => setSearch(event.target.value)}
+              onChange={(event) => {
+                setSearch(event.target.value);
+                setPage(1);
+              }}
               placeholder="Search order number..."
               className="w-full sm:w-64 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3.5 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-500/40 focus:border-amber-500"
             />
@@ -726,7 +743,10 @@ export default function OrdersPage() {
               <button
                 key={tab}
                 type="button"
-                onClick={() => setStatusFilter(tab)}
+                onClick={() => {
+                  setStatusFilter(tab);
+                  setPage(1);
+                }}
                 className={`rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
                   active
                     ? "border-amber-600 bg-amber-600 text-white"
@@ -930,6 +950,13 @@ export default function OrdersPage() {
               </tbody>
             </table>
           </div>
+
+          <PaginationBar
+            pagination={pagination}
+            isLoading={isLoading}
+            itemLabel="total"
+            onPageChange={setPage}
+          />
         </section>
       </div>
 

@@ -296,9 +296,23 @@ export interface UpdateOrderStatusPayload {
   reason?: string;
 }
 
+export interface PaginationMeta {
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
+}
+
 export interface OrderListParams {
   status?: OrderStatus;
   search?: string;
+  page?: number;
+  limit?: number;
+}
+
+export interface PaginatedOrdersResponse {
+  orders: Order[];
+  pagination: PaginationMeta;
 }
 
 export interface SocketOrderCreatedEvent {
@@ -494,6 +508,13 @@ export interface PaymentListParams {
   method?: PaymentMethod;
   orderId?: string;
   hasProof?: boolean;
+  page?: number;
+  limit?: number;
+}
+
+export interface PaginatedPaymentsResponse {
+  payments: Payment[];
+  pagination: PaginationMeta;
 }
 
 export interface AuditLogActorSummary {
@@ -516,12 +537,7 @@ export interface AuditLogEntry {
   timestamp: string;
 }
 
-export interface AuditLogPagination {
-  page: number;
-  limit: number;
-  total: number;
-  totalPages: number;
-}
+export type AuditLogPagination = PaginationMeta;
 
 export interface AuditLogListResponse {
   logs: AuditLogEntry[];

@@ -48,6 +48,8 @@ export const createOrderSchema = z.object({
 export const listOrdersQuerySchema = z.object({
   status: z.enum(orderStatusValues).optional(),
   search: z.string().trim().max(40).optional(),
+  page: z.coerce.number().int().min(1).optional(),
+  limit: z.coerce.number().int().min(1).max(100).optional(),
 });
 
 export const updateOrderStatusSchema = z.object({

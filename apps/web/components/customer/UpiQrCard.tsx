@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { formatPaiseToInr } from "@/lib/currency";
+import { compressProofImage } from "./compressProofImage";
 import {
   buildUpiDeepLink,
   formatFileSize,
@@ -33,6 +34,8 @@ export function UpiQrCard({
 
   const [copiedUpi, setCopiedUpi] = useState(false);
   const [localFileError, setLocalFileError] = useState<string | null>(null);
+  const [isCompressing, setIsCompressing] = useState(false);
+  const [optimizedLabel, setOptimizedLabel] = useState<string | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
 
   const upiUri = useMemo(() => buildUpiDeepLink(amountPaise), [amountPaise]);
@@ -75,13 +78,14 @@ export function UpiQrCard({
     }
   }
 
-  function handleFileSelect(event: ChangeEvent<HTMLInputElement>) {
+  async function handleFileSelect(event: ChangeEvent<HTMLInputElement>) {
     const selected = event.target.files?.[0] ?? null;
     if (!selected) return;
 
     const validationError = validateProofFile(selected);
     if (validationError) {
       setLocalFileError(validationError);
+      setOptimizedLabel(null);
       if (fileInputRef.current) {
         fileInputRef.current.value = "";
       }
@@ -89,11 +93,24 @@ export function UpiQrCard({
     }
 
     setLocalFileError(null);
-    onProofFileChange?.(selected);
+    setOptimizedLabel(null);
+    setIsCompressing(true);
+    try {
+      const processed = await compressProofImage(selected);
+      if (processed.size < selected.size) {
+        setOptimizedLabel(`Optimized to ${formatFileSize(processed.size)}`);
+      } else {
+        setOptimizedLabel(null);
+      }
+      onProofFileChange?.(processed);
+    } finally {
+      setIsCompressing(false);
+    }
   }
 
   function handleRemoveFile() {
     setLocalFileError(null);
+    setOptimizedLabel(null);
     if (fileInputRef.current) {
       fileInputRef.current.value = "";
     }
@@ -178,11 +195,17 @@ export function UpiQrCard({
             id={inputId}
             type="file"
             accept="image/png,image/jpeg,image/webp"
-            onChange={handleFileSelect}
+            disabled={isCompressing}
+            onChange={(e) => void handleFileSelect(e)}
             className="sr-only"
           />
 
-          {!proofFile ? (
+          {isCompressing ? (
+            <div className="flex items-center justify-center gap-2 rounded-2xl border border-amber-200 dark:border-amber-800/70 bg-amber-50/60 dark:bg-amber-950/30 px-4 py-4 text-xs font-medium text-amber-800 dark:text-amber-200">
+              <span className="h-4 w-4 rounded-full border-2 border-amber-500/30 border-t-amber-600 animate-spin" />
+              <span>Optimizing screenshot for upload...</span>
+            </div>
+          ) : !proofFile ? (
             <label
               htmlFor={inputId}
               className="flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950/60 px-4 py-4 text-center hover:border-amber-400 hover:bg-amber-50/40 dark:hover:border-amber-700 dark:hover:bg-amber-950/20 transition-colors"
@@ -217,6 +240,11 @@ export function UpiQrCard({
                   </p>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
                     {formatFileSize(proofFile.size)}
+                    {optimizedLabel ? (
+                      <span className="ml-1.5 font-medium text-emerald-700 dark:text-emerald-300">
+                        &middot; {optimizedLabel}
+                      </span>
+                    ) : null}
                   </p>
                 </div>
                 <button

@@ -88,21 +88,52 @@ const rawEnvSchema = z.object({
   ADMIN_SEED_EMAIL: optionalEmail,
   ADMIN_SEED_PASSWORD: optionalPassword,
   UPLOAD_DIR: z.string().trim().min(1).default("./storage/payment-proofs"),
+  CLOUDINARY_URL: optionalNonEmptyString,
+  CLOUDINARY_CLOUD_NAME: optionalNonEmptyString,
+  CLOUDINARY_API_KEY: optionalNonEmptyString,
+  CLOUDINARY_API_SECRET: optionalNonEmptyString,
+  CLOUDINARY_FOLDER: z.string().trim().min(1).default("food-order-crm/payment-proofs"),
 });
+
+function parseCloudinaryUrl(rawUrl: string | undefined): {
+  cloudName?: string;
+  apiKey?: string;
+  apiSecret?: string;
+} {
+  if (!rawUrl) return {};
+  const match = /^cloudinary:\/\/([^:]+):([^@]+)@([^/?#]+)$/i.exec(rawUrl.trim());
+  if (!match || !match[1] || !match[2] || !match[3]) return {};
+  return {
+    apiKey: decodeURIComponent(match[1]),
+    apiSecret: decodeURIComponent(match[2]),
+    cloudName: decodeURIComponent(match[3]),
+  };
+}
 
 const apiRootDir = path.resolve(__dirname, "../..");
 
-const envSchema = rawEnvSchema.transform((data) => ({
-  ...data,
-  UPLOAD_DIR: path.isAbsolute(data.UPLOAD_DIR)
-    ? data.UPLOAD_DIR
-    : path.resolve(apiRootDir, data.UPLOAD_DIR),
-  COOKIE_SECURE:
-    data.COOKIE_SECURE !== undefined
-      ? data.COOKIE_SECURE === "true"
-      : data.NODE_ENV === "production",
-  SMTP_SECURE: data.SMTP_SECURE === "true",
-}));
+const envSchema = rawEnvSchema.transform((data) => {
+  const fromUrl = parseCloudinaryUrl(data.CLOUDINARY_URL);
+  const cloudName = data.CLOUDINARY_CLOUD_NAME ?? fromUrl.cloudName;
+  const apiKey = data.CLOUDINARY_API_KEY ?? fromUrl.apiKey;
+  const apiSecret = data.CLOUDINARY_API_SECRET ?? fromUrl.apiSecret;
+
+  return {
+    ...data,
+    CLOUDINARY_CLOUD_NAME: cloudName,
+    CLOUDINARY_API_KEY: apiKey,
+    CLOUDINARY_API_SECRET: apiSecret,
+    UPLOAD_DIR: path.isAbsolute(data.UPLOAD_DIR)
+      ? data.UPLOAD_DIR
+      : path.resolve(apiRootDir, data.UPLOAD_DIR),
+    CLOUDINARY_ENABLED: Boolean(cloudName && apiKey && apiSecret),
+    COOKIE_SECURE:
+      data.COOKIE_SECURE !== undefined
+        ? data.COOKIE_SECURE === "true"
+        : data.NODE_ENV === "production",
+    SMTP_SECURE: data.SMTP_SECURE === "true",
+  };
+});
 
 const parsed = envSchema.safeParse(process.env);
 

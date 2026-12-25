@@ -101,7 +101,25 @@ export interface SerializedOrder {
 export interface ListOrdersFilter {
   status?: OrderStatus;
   search?: string;
+  page?: number;
+  limit?: number;
 }
+
+export interface OrdersPaginationMeta {
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
+}
+
+export interface OrdersPageResult {
+  orders: Array<SerializedOrder | KitchenOrderPayload>;
+  pagination: OrdersPaginationMeta;
+}
+
+const DEFAULT_ORDERS_PAGE = 1;
+const DEFAULT_ORDERS_LIMIT = 25;
+const MAX_ORDERS_LIMIT = 100;
 
 function createHttpError(statusCode: number, code: string, message: string): AppError {
   const error: AppError = new Error(message);
@@ -778,7 +796,14 @@ export async function confirmOrder(
 export async function listOrders(
   filter: ListOrdersFilter,
   actor: OrderActor
-): Promise<Array<SerializedOrder | KitchenOrderPayload>> {
+): Promise<OrdersPageResult> {
+  const page = Math.max(DEFAULT_ORDERS_PAGE, filter.page ?? DEFAULT_ORDERS_PAGE);
+  const limit = Math.min(
+    MAX_ORDERS_LIMIT,
+    Math.max(1, filter.limit ?? DEFAULT_ORDERS_LIMIT)
+  );
+  const skip = (page - 1) * limit;
+
   if (actor.role === ROLES.KITCHEN_STAFF) {
     const kitchenFilter: Record<string, unknown> = {
       status: { $in: KITCHEN_VISIBLE_STATUSES },
@@ -791,11 +816,24 @@ export async function listOrders(
       kitchenFilter.orderNumber = new RegExp(escapeRegex(filter.search.trim()), "i");
     }
 
-    const orders = await Order.find(kitchenFilter)
-      .select("orderNumber items.nameSnapshot items.quantity notes status createdAt updatedAt")
-      .sort({ createdAt: 1 });
+    const [orders, total] = await Promise.all([
+      Order.find(kitchenFilter)
+        .select("orderNumber items.nameSnapshot items.quantity notes status createdAt updatedAt")
+        .sort({ createdAt: 1 })
+        .skip(skip)
+        .limit(limit),
+      Order.countDocuments(kitchenFilter),
+    ]);
 
-    return orders.map(serializeKitchenOrder);
+    return {
+      orders: orders.map(serializeKitchenOrder),
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+      },
+    };
   }
 
   if (actor.role === ROLES.CUSTOMER) {
@@ -803,7 +841,15 @@ export async function listOrders(
       userId: new Types.ObjectId(actor.id),
     }).select("_id");
     if (!ownCustomer) {
-      return [];
+      return {
+        orders: [],
+        pagination: {
+          page,
+          limit,
+          total: 0,
+          totalPages: 1,
+        },
+      };
     }
 
     const customerFilter: Record<string, unknown> = {
@@ -816,11 +862,24 @@ export async function listOrders(
       customerFilter.orderNumber = new RegExp(escapeRegex(filter.search.trim()), "i");
     }
 
-    const orders = await Order.find(customerFilter)
-      .populate("customerId", "name phone")
-      .sort({ createdAt: -1 });
+    const [orders, total] = await Promise.all([
+      Order.find(customerFilter)
+        .populate("customerId", "name phone")
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(limit),
+      Order.countDocuments(customerFilter),
+    ]);
 
-    return orders.map(serializeOrder);
+    return {
+      orders: orders.map(serializeOrder),
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+      },
+    };
   }
 
   const mgmtFilter: Record<string, unknown> = {};
@@ -831,11 +890,24 @@ export async function listOrders(
     mgmtFilter.orderNumber = new RegExp(escapeRegex(filter.search.trim()), "i");
   }
 
-  const orders = await Order.find(mgmtFilter)
-    .populate("customerId", "name phone")
-    .sort({ createdAt: -1 });
+  const [orders, total] = await Promise.all([
+    Order.find(mgmtFilter)
+      .populate("customerId", "name phone")
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(limit),
+    Order.countDocuments(mgmtFilter),
+  ]);
 
-  return orders.map(serializeOrder);
+  return {
+    orders: orders.map(serializeOrder),
+    pagination: {
+      page,
+      limit,
+      total,
+      totalPages: Math.max(1, Math.ceil(total / limit)),
+    },
+  };
 }
 
 export async function getOrderById(

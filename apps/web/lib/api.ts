@@ -26,6 +26,9 @@ import type {
   ManagedUser,
   Order,
   OrderListParams,
+  PaginatedOrdersResponse,
+  PaginatedPaymentsResponse,
+  PaginationMeta,
   Payment,
   PaymentListParams,
   Product,
@@ -271,6 +274,38 @@ function normalizeId<T extends { id?: string; _id?: string }>(
 ): T & { id: string } {
   const resolvedId = item.id ?? item._id ?? "";
   return { ...item, id: resolvedId };
+}
+
+function extractPagination(
+  data: unknown,
+  itemCount: number,
+  fallbackPage = 1,
+  fallbackLimit = 25
+): PaginationMeta {
+  const paginationSource =
+    isObjectRecord(data) && isObjectRecord(data.pagination)
+      ? (data.pagination as Partial<PaginationMeta>)
+      : {};
+
+  const total =
+    typeof paginationSource.total === "number"
+      ? paginationSource.total
+      : itemCount;
+  const limit =
+    typeof paginationSource.limit === "number" && paginationSource.limit > 0
+      ? paginationSource.limit
+      : fallbackLimit;
+  const page =
+    typeof paginationSource.page === "number" && paginationSource.page > 0
+      ? paginationSource.page
+      : fallbackPage;
+  const totalPages =
+    typeof paginationSource.totalPages === "number" &&
+    paginationSource.totalPages > 0
+      ? paginationSource.totalPages
+      : Math.max(1, Math.ceil(total / limit));
+
+  return { page, limit, total, totalPages };
 }
 
 export const authApi = {
@@ -526,11 +561,35 @@ export const ordersApi = {
     const query = buildQueryString({
       status: params?.status,
       search: params?.search?.trim(),
+      page: params?.page,
+      limit: params?.limit,
     });
     const data = await apiRequest<unknown>(`${API_ENDPOINTS.ORDERS}${query}`, {
       method: "GET",
     });
     return extractList<T>(data, "orders").map(normalizeId);
+  },
+
+  async listPaginated(
+    params?: OrderListParams
+  ): Promise<PaginatedOrdersResponse> {
+    const query = buildQueryString({
+      status: params?.status,
+      search: params?.search?.trim(),
+      page: params?.page,
+      limit: params?.limit,
+    });
+    const data = await apiRequest<unknown>(`${API_ENDPOINTS.ORDERS}${query}`, {
+      method: "GET",
+    });
+    const orders = extractList<Order>(data, "orders").map(normalizeId);
+    const pagination = extractPagination(
+      data,
+      orders.length,
+      params?.page ?? 1,
+      params?.limit ?? 25
+    );
+    return { orders, pagination };
   },
 
   async getById(id: string): Promise<Order> {
@@ -581,6 +640,8 @@ export const paymentsApi = {
       method: params?.method,
       orderId: params?.orderId,
       hasProof: params?.hasProof,
+      page: params?.page,
+      limit: params?.limit,
     });
     const data = await apiRequest<unknown>(
       `${API_ENDPOINTS.PAYMENTS}${query}`,
@@ -589,6 +650,33 @@ export const paymentsApi = {
       }
     );
     return extractList<Payment>(data, "payments").map(normalizeId);
+  },
+
+  async listPaginated(
+    params?: PaymentListParams
+  ): Promise<PaginatedPaymentsResponse> {
+    const query = buildQueryString({
+      status: params?.status,
+      method: params?.method,
+      orderId: params?.orderId,
+      hasProof: params?.hasProof,
+      page: params?.page,
+      limit: params?.limit,
+    });
+    const data = await apiRequest<unknown>(
+      `${API_ENDPOINTS.PAYMENTS}${query}`,
+      {
+        method: "GET",
+      }
+    );
+    const payments = extractList<Payment>(data, "payments").map(normalizeId);
+    const pagination = extractPagination(
+      data,
+      payments.length,
+      params?.page ?? 1,
+      params?.limit ?? 25
+    );
+    return { payments, pagination };
   },
 
   async listForOrder(orderId: string): Promise<Payment[]> {
@@ -672,34 +760,14 @@ export const auditLogsApi = {
           ? (data.auditLogs as AuditLogEntry[])
           : [];
 
-    const fallbackPage = params?.page ?? 1;
-    const fallbackLimit = params?.limit ?? 20;
-    const paginationSource =
-      isObjectRecord(data) && isObjectRecord(data.pagination)
-        ? (data.pagination as Partial<AuditLogPagination>)
-        : {};
-
-    const total =
-      typeof paginationSource.total === "number"
-        ? paginationSource.total
-        : rawLogs.length;
-    const limit =
-      typeof paginationSource.limit === "number" && paginationSource.limit > 0
-        ? paginationSource.limit
-        : fallbackLimit;
-    const page =
-      typeof paginationSource.page === "number" && paginationSource.page > 0
-        ? paginationSource.page
-        : fallbackPage;
-    const totalPages =
-      typeof paginationSource.totalPages === "number" &&
-      paginationSource.totalPages > 0
-        ? paginationSource.totalPages
-        : Math.max(1, Math.ceil(total / limit));
-
     return {
       logs: rawLogs.map(normalizeId),
-      pagination: { page, limit, total, totalPages },
+      pagination: extractPagination(
+        data,
+        rawLogs.length,
+        params?.page ?? 1,
+        params?.limit ?? 20
+      ),
     };
   },
 };

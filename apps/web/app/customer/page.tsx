@@ -25,7 +25,15 @@ import {
   productsApi,
 } from "@/lib/api";
 import { ROLES, ROUTES } from "@/lib/roles";
-import type { Category, Customer, Order, Product } from "@/lib/types";
+import type {
+  Category,
+  Customer,
+  Order,
+  PaginationMeta,
+  Product,
+} from "@/lib/types";
+
+const CUSTOMER_ORDERS_LIMIT = 20;
 
 function parseTabParam(raw: string | null): Exclude<CustomerNavTab, "cart"> {
   if (raw === "orders") return "orders";
@@ -49,6 +57,13 @@ function CustomerPortalContent() {
   const [menuError, setMenuError] = useState<string | null>(null);
 
   const [myOrders, setMyOrders] = useState<Order[]>([]);
+  const [ordersPage, setOrdersPage] = useState(1);
+  const [ordersPagination, setOrdersPagination] = useState<PaginationMeta>({
+    page: 1,
+    limit: CUSTOMER_ORDERS_LIMIT,
+    total: 0,
+    totalPages: 1,
+  });
   const [isLoadingOrders, setIsLoadingOrders] = useState(true);
   const [ordersError, setOrdersError] = useState<string | null>(null);
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
@@ -76,18 +91,25 @@ function CustomerPortalContent() {
     }
   }, []);
 
-  const loadMyOrders = useCallback(async () => {
-    try {
-      const list = await ordersApi.list<Order>();
-      setMyOrders(list);
-      setOrdersError(null);
-      setLastSyncedAt(Date.now());
-    } catch (err) {
-      setOrdersError(getErrorMessage(err, "Unable to load your orders."));
-    } finally {
-      setIsLoadingOrders(false);
-    }
-  }, []);
+  const loadMyOrders = useCallback(
+    async (targetPage = ordersPage) => {
+      try {
+        const res = await ordersApi.listPaginated({
+          page: targetPage,
+          limit: CUSTOMER_ORDERS_LIMIT,
+        });
+        setMyOrders(res.orders);
+        setOrdersPagination(res.pagination);
+        setOrdersError(null);
+        setLastSyncedAt(Date.now());
+      } catch (err) {
+        setOrdersError(getErrorMessage(err, "Unable to load your orders."));
+      } finally {
+        setIsLoadingOrders(false);
+      }
+    },
+    [ordersPage]
+  );
 
   useEffect(() => {
     if (!isCustomerUser) return;
@@ -100,7 +122,10 @@ function CustomerPortalContent() {
             categoriesApi.list(true),
             productsApi.list({ isAvailable: true }),
           ]),
-          ordersApi.list<Order>(),
+          ordersApi.listPaginated({
+            page: 1,
+            limit: CUSTOMER_ORDERS_LIMIT,
+          }),
           customersApi.getMe(),
         ]);
 
@@ -118,7 +143,8 @@ function CustomerPortalContent() {
       setIsLoadingMenu(false);
 
       if (ordersResult.status === "fulfilled") {
-        setMyOrders(ordersResult.value);
+        setMyOrders(ordersResult.value.orders);
+        setOrdersPagination(ordersResult.value.pagination);
         setOrdersError(null);
         setLastSyncedAt(Date.now());
       } else {
@@ -199,13 +225,22 @@ function CustomerPortalContent() {
     return { totalCount, totalPaise };
   }, [products, cartItems]);
 
+  const handleOrdersPageChange = useCallback(
+    (nextPage: number) => {
+      setOrdersPage(nextPage);
+      setIsLoadingOrders(true);
+      void loadMyOrders(nextPage);
+    },
+    [loadMyOrders]
+  );
+
   const showFloatingPill = activeTab === "menu" && cartSummary.totalCount > 0;
 
   return (
     <CustomerShell
       activeTab={activeTab}
       onTabChange={handleTabChange}
-      ordersCount={myOrders.length}
+      ordersCount={ordersPagination.total}
       activeOrderCount={activeOrderCount}
       mainBottomPaddingClass={
         activeTab === "menu"
@@ -242,11 +277,13 @@ function CustomerPortalContent() {
         <CustomerOrdersSection
           orders={myOrders}
           availableProducts={products}
+          pagination={ordersPagination}
           isLoadingOrders={isLoadingOrders}
           ordersError={ordersError}
           lastSyncedAt={lastSyncedAt}
           isConnected={isConnected}
-          onRefreshOrders={loadMyOrders}
+          onPageChange={handleOrdersPageChange}
+          onRefreshOrders={() => loadMyOrders(ordersPage)}
           onGoToMenu={() => handleTabChange("menu")}
         />
       ) : null}

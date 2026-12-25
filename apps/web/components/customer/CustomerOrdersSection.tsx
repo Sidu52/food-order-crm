@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { PaginationBar } from "@/components/PaginationBar";
 import { PaymentProofPreview } from "@/components/PaymentProofPreview";
 import { useCustomerCart } from "@/components/customer/CustomerCartProvider";
 import { UpiQrCard } from "@/components/customer/UpiQrCard";
@@ -32,6 +33,7 @@ import {
   PAYMENT_STATUSES,
   type Order,
   type OrderStatus,
+  type PaginationMeta,
   type Payment,
   type Product,
 } from "@/lib/types";
@@ -41,10 +43,12 @@ type OrderFilterChip = "ALL" | "ACTIVE" | "COMPLETED" | "CANCELLED";
 interface CustomerOrdersSectionProps {
   orders: Order[];
   availableProducts: Product[];
+  pagination: PaginationMeta;
   isLoadingOrders: boolean;
   ordersError: string | null;
   lastSyncedAt: number | null;
   isConnected: boolean;
+  onPageChange: (nextPage: number) => void;
   onRefreshOrders: () => Promise<void>;
   onGoToMenu: () => void;
 }
@@ -83,10 +87,12 @@ function getCustomerPaymentLabel(order: Order): string {
 export function CustomerOrdersSection({
   orders,
   availableProducts,
+  pagination,
   isLoadingOrders,
   ordersError,
   lastSyncedAt,
   isConnected,
+  onPageChange,
   onRefreshOrders,
   onGoToMenu,
 }: CustomerOrdersSectionProps) {
@@ -853,6 +859,16 @@ export function CustomerOrdersSection({
           })}
         </div>
       )}
+
+      {!isLoadingOrders && orders.length > 0 ? (
+        <PaginationBar
+          pagination={pagination}
+          isLoading={isLoadingOrders}
+          itemLabel="orders"
+          onPageChange={onPageChange}
+          className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900"
+        />
+      ) : null}
 
       {/* UPI QR & Proof Upload Modal */}
       {upiPayOrder ? (

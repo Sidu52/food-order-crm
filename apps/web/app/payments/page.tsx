@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { AppShell } from "@/components/AppShell";
 import { useNotifications } from "@/components/NotificationProvider";
+import { PaginationBar } from "@/components/PaginationBar";
 import { PaymentProofPreview } from "@/components/PaymentProofPreview";
 import { ApiError, ordersApi, paymentsApi } from "@/lib/api";
 import {
@@ -24,10 +25,13 @@ import {
   PAYMENT_METHODS,
   PAYMENT_STATUSES,
   type Order,
+  type PaginationMeta,
   type Payment,
   type PaymentMethod,
   type PaymentStatus,
 } from "@/lib/types";
+
+const PAYMENTS_PAGE_LIMIT = 25;
 
 function getErrorMessage(err: unknown, fallback: string): string {
   if (err instanceof ApiError && err.message) return err.message;
@@ -76,6 +80,13 @@ export default function PaymentsPage() {
   const [methodFilter, setMethodFilter] = useState<"ALL" | PaymentMethod>(
     "ALL"
   );
+  const [page, setPage] = useState(1);
+  const [pagination, setPagination] = useState<PaginationMeta>({
+    page: 1,
+    limit: PAYMENTS_PAGE_LIMIT,
+    total: 0,
+    totalPages: 1,
+  });
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
@@ -109,17 +120,20 @@ export default function PaymentsPage() {
     setIsLoading(true);
     setError(null);
     try {
-      const list = await paymentsApi.list({
+      const res = await paymentsApi.listPaginated({
         status: statusFilter === "ALL" ? undefined : statusFilter,
         method: methodFilter === "ALL" ? undefined : methodFilter,
+        page,
+        limit: PAYMENTS_PAGE_LIMIT,
       });
-      setPayments(list);
+      setPayments(res.payments);
+      setPagination(res.pagination);
     } catch (err) {
       setError(getErrorMessage(err, "Unable to load payments."));
     } finally {
       setIsLoading(false);
     }
-  }, [statusFilter, methodFilter]);
+  }, [statusFilter, methodFilter, page]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -347,9 +361,10 @@ export default function PaymentsPage() {
             <select
               aria-label="Filter by payment method"
               value={methodFilter}
-              onChange={(event) =>
-                setMethodFilter(event.target.value as "ALL" | PaymentMethod)
-              }
+              onChange={(event) => {
+                setMethodFilter(event.target.value as "ALL" | PaymentMethod);
+                setPage(1);
+              }}
               className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-amber-500/40 focus:border-amber-500"
             >
               <option value="ALL">All Methods</option>
@@ -360,7 +375,7 @@ export default function PaymentsPage() {
               ))}
             </select>
             <span className="text-xs text-slate-500 dark:text-slate-400">
-              {payments.length} payment record(s)
+              {pagination.total} payment record(s)
             </span>
           </div>
 
@@ -381,7 +396,10 @@ export default function PaymentsPage() {
               <button
                 key={tab}
                 type="button"
-                onClick={() => setStatusFilter(tab)}
+                onClick={() => {
+                  setStatusFilter(tab);
+                  setPage(1);
+                }}
                 className={`rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
                   active
                     ? "border-amber-600 bg-amber-600 text-white"
@@ -612,6 +630,13 @@ export default function PaymentsPage() {
               </tbody>
             </table>
           </div>
+
+          <PaginationBar
+            pagination={pagination}
+            isLoading={isLoading}
+            itemLabel="total"
+            onPageChange={setPage}
+          />
         </section>
       </div>
 

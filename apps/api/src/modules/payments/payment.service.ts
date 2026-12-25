@@ -22,10 +22,12 @@ import type {
   ValidatedPaymentProof,
 } from "../../types/express";
 import {
-  deleteProofFileSafely,
+  buildCloudinaryDownloadUrl,
+  deleteStoredPaymentProof,
   extensionFromProofMimeType,
   resolveProofFilePath,
-  saveProofFileToDisk,
+  savePaymentProof,
+  type StoredProofResult,
 } from "../../utils/paymentProofStorage";
 import { recordAuditLog } from "../audit/audit.service";
 import { Customer } from "../customers/customer.model";
@@ -89,13 +91,39 @@ export interface ListPaymentsFilter {
   method?: PaymentMethod;
   orderId?: string;
   hasProof?: boolean;
+  page?: number;
+  limit?: number;
 }
 
-export interface PaymentProofStreamInfo {
-  absolutePath: string;
-  mimeType: ProofMimeType;
-  downloadFilename: string;
+export interface PaymentsPaginationMeta {
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
 }
+
+export interface PaymentsPageResult {
+  payments: SerializedPayment[];
+  pagination: PaymentsPaginationMeta;
+}
+
+export type PaymentProofStreamInfo =
+  | {
+      provider: "local";
+      absolutePath: string;
+      mimeType: ProofMimeType;
+      downloadFilename: string;
+    }
+  | {
+      provider: "cloudinary";
+      downloadUrl: string;
+      mimeType: ProofMimeType;
+      downloadFilename: string;
+    };
+
+const DEFAULT_PAYMENTS_PAGE = 1;
+const DEFAULT_PAYMENTS_LIMIT = 25;
+const MAX_PAYMENTS_LIMIT = 100;
 
 function createHttpError(statusCode: number, code: string, message: string): AppError {
   const error: AppError = new Error(message);
@@ -149,7 +177,10 @@ function serializePayment(doc: IPayment): SerializedPayment {
     ? rawOrder._id.toString()
     : doc.orderId.toString();
 
-  const hasProof = Boolean(doc.proofImage?.storageKey);
+  const hasProof = Boolean(
+    doc.proofImage &&
+      (doc.proofImage.storageKey || doc.proofImage.cloudinaryPublicId)
+  );
 
   const result: SerializedPayment = {
     id: doc._id.toString(),
@@ -218,7 +249,17 @@ function serializePayment(doc: IPayment): SerializedPayment {
 
 export async function listPayments(
   filter: ListPaymentsFilter
-): Promise<SerializedPayment[]> {
+): Promise<PaymentsPageResult> {
+  const page = Math.max(
+    DEFAULT_PAYMENTS_PAGE,
+    filter.page ?? DEFAULT_PAYMENTS_PAGE
+  );
+  const limit = Math.min(
+    MAX_PAYMENTS_LIMIT,
+    Math.max(1, filter.limit ?? DEFAULT_PAYMENTS_LIMIT)
+  );
+  const skip = (page - 1) * limit;
+
   const query: Record<string, unknown> = {};
 
   if (filter.status) {
@@ -231,17 +272,30 @@ export async function listPayments(
     query.orderId = new Types.ObjectId(filter.orderId);
   }
   if (filter.hasProof === true) {
-    query["proofImage.storageKey"] = { $exists: true };
+    query["proofImage.mimeType"] = { $exists: true };
   } else if (filter.hasProof === false) {
-    query["proofImage.storageKey"] = { $exists: false };
+    query["proofImage.mimeType"] = { $exists: false };
   }
 
-  const payments = await Payment.find(query)
-    .sort({ createdAt: -1 })
-    .populate("orderId", "orderNumber totalPaise status")
-    .populate("verifiedBy", "name email role");
+  const [payments, total] = await Promise.all([
+    Payment.find(query)
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(limit)
+      .populate("orderId", "orderNumber totalPaise status")
+      .populate("verifiedBy", "name email role"),
+    Payment.countDocuments(query),
+  ]);
 
-  return payments.map(serializePayment);
+  return {
+    payments: payments.map(serializePayment),
+    pagination: {
+      page,
+      limit,
+      total,
+      totalPages: Math.max(1, Math.ceil(total / limit)),
+    },
+  };
 }
 
 export async function listPaymentsForOrder(
@@ -368,14 +422,14 @@ export async function submitCustomerPayment(
     }
   }
 
-  let savedStorageKey: string | undefined;
+  let storedProof: StoredProofResult | undefined;
   if (proofFile) {
-    const saved = await saveProofFileToDisk(
+    storedProof = await savePaymentProof(
       order._id.toString(),
       proofFile.buffer,
+      proofFile.mimeType,
       proofFile.extension
     );
-    savedStorageKey = saved.storageKey;
   }
 
   const now = new Date();
@@ -394,10 +448,17 @@ export async function submitCustomerPayment(
       submittedByRole: actor.role,
       submittedAt: now,
       ...(trimmedNotes !== undefined ? { notes: trimmedNotes } : {}),
-      ...(proofFile && savedStorageKey
+      ...(proofFile && storedProof
         ? {
             proofImage: {
-              storageKey: savedStorageKey,
+              storageProvider: storedProof.storageProvider,
+              storageKey: storedProof.storageKey,
+              ...(storedProof.cloudinaryPublicId !== undefined
+                ? { cloudinaryPublicId: storedProof.cloudinaryPublicId }
+                : {}),
+              ...(storedProof.cloudinaryVersion !== undefined
+                ? { cloudinaryVersion: storedProof.cloudinaryVersion }
+                : {}),
               mimeType: proofFile.mimeType,
               sizeBytes: proofFile.sizeBytes,
               originalName: proofFile.originalName,
@@ -423,8 +484,26 @@ export async function submitCustomerPayment(
       }
     );
   } catch (err) {
-    if (savedStorageKey) {
-      await deleteProofFileSafely(savedStorageKey);
+    if (storedProof) {
+      await deleteStoredPaymentProof(storedProof);
+    }
+    if (isDuplicateKeyError(err)) {
+      const hasVerified = await Payment.exists({
+        orderId: order._id,
+        status: PAYMENT_STATUS.VERIFIED,
+      });
+      if (hasVerified) {
+        throw createHttpError(
+          HTTP_STATUS.CONFLICT,
+          "PAYMENT_ALREADY_VERIFIED",
+          "Payment for this order has already been verified"
+        );
+      }
+      throw createHttpError(
+        HTTP_STATUS.CONFLICT,
+        "PAYMENT_ALREADY_PENDING",
+        "A payment proof is already pending verification for this order"
+      );
     }
     throw err;
   }
@@ -439,7 +518,8 @@ export async function submitCustomerPayment(
       orderNumber: order.orderNumber,
       method: payment.method,
       amountPaise: payment.amountPaise,
-      hasProof: Boolean(savedStorageKey),
+      hasProof: Boolean(storedProof),
+      storageProvider: storedProof?.storageProvider,
       submittedByRole: actor.role,
       ...(payment.reference ? { reference: payment.reference } : {}),
     },
@@ -452,7 +532,7 @@ export async function submitCustomerPayment(
     method: payment.method,
     amountPaise: payment.amountPaise,
     status: PAYMENT_STATUS.SUBMITTED,
-    hasProof: Boolean(savedStorageKey),
+    hasProof: Boolean(storedProof),
     ...(payment.reference ? { reference: payment.reference } : {}),
     submittedByRole: actor.role,
     createdAt: payment.createdAt.toISOString(),
@@ -527,14 +607,14 @@ export async function recordPaymentForOrder(
   const trimmedRef = input.reference?.trim() || undefined;
   const trimmedNotes = input.notes?.trim() || undefined;
 
-  let savedStorageKey: string | undefined;
+  let storedProof: StoredProofResult | undefined;
   if (proofFile) {
-    const saved = await saveProofFileToDisk(
+    storedProof = await savePaymentProof(
       order._id.toString(),
       proofFile.buffer,
+      proofFile.mimeType,
       proofFile.extension
     );
-    savedStorageKey = saved.storageKey;
   }
 
   const now = new Date();
@@ -555,10 +635,17 @@ export async function recordPaymentForOrder(
         ? { verifiedBy: actorObjectId, verifiedAt: now }
         : {}),
       ...(trimmedNotes !== undefined ? { notes: trimmedNotes } : {}),
-      ...(proofFile && savedStorageKey
+      ...(proofFile && storedProof
         ? {
             proofImage: {
-              storageKey: savedStorageKey,
+              storageProvider: storedProof.storageProvider,
+              storageKey: storedProof.storageKey,
+              ...(storedProof.cloudinaryPublicId !== undefined
+                ? { cloudinaryPublicId: storedProof.cloudinaryPublicId }
+                : {}),
+              ...(storedProof.cloudinaryVersion !== undefined
+                ? { cloudinaryVersion: storedProof.cloudinaryVersion }
+                : {}),
               mimeType: proofFile.mimeType,
               sizeBytes: proofFile.sizeBytes,
               originalName: proofFile.originalName,
@@ -587,14 +674,25 @@ export async function recordPaymentForOrder(
       }
     );
   } catch (err) {
-    if (savedStorageKey) {
-      await deleteProofFileSafely(savedStorageKey);
+    if (storedProof) {
+      await deleteStoredPaymentProof(storedProof);
     }
     if (isDuplicateKeyError(err)) {
+      const hasVerified = await Payment.exists({
+        orderId: order._id,
+        status: PAYMENT_STATUS.VERIFIED,
+      });
+      if (hasVerified) {
+        throw createHttpError(
+          HTTP_STATUS.CONFLICT,
+          "PAYMENT_ALREADY_VERIFIED",
+          "This order already has a verified payment"
+        );
+      }
       throw createHttpError(
         HTTP_STATUS.CONFLICT,
-        "PAYMENT_ALREADY_VERIFIED",
-        "This order already has a verified payment"
+        "PAYMENT_ALREADY_PENDING",
+        "There is already a submitted payment awaiting verification for this order"
       );
     }
     throw err;
@@ -610,7 +708,8 @@ export async function recordPaymentForOrder(
       orderNumber: order.orderNumber,
       method: payment.method,
       amountPaise: payment.amountPaise,
-      hasProof: Boolean(savedStorageKey),
+      hasProof: Boolean(storedProof),
+      storageProvider: storedProof?.storageProvider,
       ...(payment.reference ? { reference: payment.reference } : {}),
     },
   });
@@ -637,7 +736,7 @@ export async function recordPaymentForOrder(
       method: payment.method,
       amountPaise: payment.amountPaise,
       status: PAYMENT_STATUS.SUBMITTED,
-      hasProof: Boolean(savedStorageKey),
+      hasProof: Boolean(storedProof),
       ...(payment.reference ? { reference: payment.reference } : {}),
       submittedByRole: actor.role,
       createdAt: payment.createdAt.toISOString(),
@@ -834,7 +933,40 @@ export async function getPaymentProofForStreaming(
     }
   }
 
-  if (!payment.proofImage?.storageKey) {
+  if (!payment.proofImage) {
+    throw createHttpError(
+      HTTP_STATUS.NOT_FOUND,
+      "PROOF_NOT_FOUND",
+      "No payment proof screenshot uploaded for this payment"
+    );
+  }
+
+  const ext = extensionFromProofMimeType(payment.proofImage.mimeType);
+  const downloadFilename = `proof-${payment._id.toString()}.${ext}`;
+
+  if (payment.proofImage.storageProvider === "cloudinary") {
+    const publicId =
+      payment.proofImage.cloudinaryPublicId ?? payment.proofImage.storageKey;
+    if (!publicId) {
+      throw createHttpError(
+        HTTP_STATUS.NOT_FOUND,
+        "PROOF_NOT_FOUND",
+        "No payment proof screenshot uploaded for this payment"
+      );
+    }
+
+    return {
+      provider: "cloudinary",
+      downloadUrl: buildCloudinaryDownloadUrl(
+        publicId,
+        payment.proofImage.mimeType
+      ),
+      mimeType: payment.proofImage.mimeType,
+      downloadFilename,
+    };
+  }
+
+  if (!payment.proofImage.storageKey) {
     throw createHttpError(
       HTTP_STATUS.NOT_FOUND,
       "PROOF_NOT_FOUND",
@@ -853,10 +985,10 @@ export async function getPaymentProofForStreaming(
     );
   }
 
-  const ext = extensionFromProofMimeType(payment.proofImage.mimeType);
   return {
+    provider: "local",
     absolutePath,
     mimeType: payment.proofImage.mimeType,
-    downloadFilename: `proof-${payment._id.toString()}.${ext}`,
+    downloadFilename,
   };
 }

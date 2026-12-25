@@ -10,9 +10,13 @@ import {
   type ProofMimeType,
 } from "../../constants/payment";
 import { ALL_ROLES, type UserRole } from "../../constants/roles";
+import type { ProofStorageProvider } from "../../utils/paymentProofStorage";
 
 export interface IPaymentProofImage {
-  storageKey: string;
+  storageProvider: ProofStorageProvider;
+  storageKey?: string;
+  cloudinaryPublicId?: string;
+  cloudinaryVersion?: number;
   mimeType: ProofMimeType;
   sizeBytes: number;
   originalName: string;
@@ -40,11 +44,30 @@ export interface IPayment extends Document {
 
 const proofImageSchema = new Schema<IPaymentProofImage>(
   {
+    storageProvider: {
+      type: String,
+      enum: ["cloudinary", "local"],
+      required: true,
+      default: "local",
+    },
     storageKey: {
       type: String,
-      required: true,
       trim: true,
-      maxlength: 256,
+      maxlength: 512,
+    },
+    cloudinaryPublicId: {
+      type: String,
+      trim: true,
+      maxlength: 512,
+    },
+    cloudinaryVersion: {
+      type: Number,
+      min: 1,
+      validate: {
+        validator: (value: number | undefined) =>
+          value === undefined || Number.isInteger(value),
+        message: "cloudinaryVersion must be an integer",
+      },
     },
     mimeType: {
       type: String,
@@ -156,6 +179,13 @@ const paymentSchema = new Schema<IPayment>(
 );
 
 paymentSchema.index({ orderId: 1, status: 1 });
+paymentSchema.index(
+  { orderId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { status: PAYMENT_STATUS.SUBMITTED },
+  }
+);
 paymentSchema.index(
   { orderId: 1 },
   {

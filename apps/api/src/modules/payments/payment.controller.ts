@@ -37,12 +37,27 @@ export async function listPaymentsController(
         : req.query.hasProof === "false"
           ? false
           : undefined;
+    const page =
+      typeof req.query.page === "string" && req.query.page.trim() !== ""
+        ? Number(req.query.page)
+        : undefined;
+    const limit =
+      typeof req.query.limit === "string" && req.query.limit.trim() !== ""
+        ? Number(req.query.limit)
+        : undefined;
 
-    const payments = await listPayments({ status, method, orderId, hasProof });
+    const result = await listPayments({
+      status,
+      method,
+      orderId,
+      hasProof,
+      page,
+      limit,
+    });
 
     res.status(HTTP_STATUS.OK).json({
       success: true,
-      data: { payments },
+      data: result,
     });
   } catch (err) {
     next(err);
@@ -191,6 +206,25 @@ export async function streamPaymentProofController(
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Cache-Control", "private, no-store");
     res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+
+    if (proof.provider === "cloudinary") {
+      const upstream = await fetch(proof.downloadUrl);
+      if (!upstream.ok) {
+        res.status(HTTP_STATUS.SERVICE_UNAVAILABLE).json({
+          success: false,
+          error: {
+            code: "PROOF_FETCH_FAILED",
+            message: "Unable to retrieve payment proof from cloud storage",
+          },
+        });
+        return;
+      }
+
+      const imageBuffer = Buffer.from(await upstream.arrayBuffer());
+      res.setHeader("Content-Length", String(imageBuffer.length));
+      res.status(HTTP_STATUS.OK).send(imageBuffer);
+      return;
+    }
 
     res.sendFile(proof.absolutePath, (err) => {
       if (err && !res.headersSent) {
